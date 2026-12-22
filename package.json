@@ -3,8 +3,13 @@
   "version": "1.2.0",
   "private": true,
   "scripts": {
+    "tauri": "cargo tauri",
+    "dev": "cargo tauri dev",
+    "build": "cargo tauri build",
+    "build:no-bundle": "cargo tauri build --no-bundle",
     "test": "bun test",
-    "test:e2e": "bunx playwright test"
+    "test:e2e": "bunx playwright test",
+    "test:all": "bun test && bunx playwright test"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.1"

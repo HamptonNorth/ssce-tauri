@@ -8,8 +8,7 @@
 // 1. FILE SYSTEM ACCESS - Reading/writing files, directory browsing
 // 2. SQLITE DATABASE - Library of .ssce files with full-text search
 // 3. NATIVE DIALOGS - Open/Save dialogs via Tauri plugins
-// 4. SYSTEM TRAY - Background app with tray icon
-// 5. CONFIGURATION - Loading defaults.json with path expansion
+// 4. CONFIGURATION - Loading defaults.json with path expansion
 //
 // The JavaScript frontend calls these functions via `window.__TAURI__.core.invoke()`.
 // Each #[tauri::command] function becomes callable from JS.
@@ -34,11 +33,8 @@ use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 use tauri::{
     image::Image,
-    menu::{Menu, MenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, State,
 };
-use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 // ============================================================================
 // Database State
@@ -1102,7 +1098,16 @@ fn open_in_default_app(path: String) -> Result<(), String> {
 
     #[cfg(target_os = "linux")]
     {
-        // Skip xdg-open - try browsers directly to avoid text editor association
+        // Use xdg-open first — works in Flatpak (via portal) and on regular desktops.
+        // Fall back to launching browser binaries directly if xdg-open fails.
+        if std::process::Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+
         let browsers = [
             "google-chrome",
             "google-chrome-stable",
@@ -1141,6 +1146,53 @@ fn open_in_default_app(path: String) -> Result<(), String> {
             .map_err(|e| format!("Failed to open file: {}", e))?;
         Ok(())
     }
+}
+
+// ============================================================================
+// Native GTK Clipboard (Wayland-compatible)
+// ============================================================================
+//
+// The Tauri clipboard plugin uses arboard, which relies on the wlr-data-control
+// Wayland protocol. GNOME/Mutter doesn't implement this protocol, so arboard
+// can't read the clipboard on GNOME Wayland (especially in a Flatpak sandbox).
+//
+// This command uses GTK's native clipboard API instead, which uses the standard
+// wl_data_device protocol that all Wayland compositors support.
+//
+// ============================================================================
+
+/// Read an image from the system clipboard using GTK's native clipboard API.
+/// Returns the image as a data URL (data:image/png;base64,...) or an error.
+/// This works on GNOME Wayland where the Tauri clipboard plugin fails.
+#[tauri::command]
+async fn read_clipboard_image_gtk(app: tauri::AppHandle) -> Result<String, String> {
+    // Bring GTK trait methods into scope (wait_for_image, save_to_bufferv)
+    use gtk::prelude::*;
+    use gdk_pixbuf::prelude::*;
+
+    // GTK clipboard must be accessed from the main thread
+    let (tx, rx) = std::sync::mpsc::channel();
+
+    app.run_on_main_thread(move || {
+        let result = (|| -> Result<String, String> {
+            let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+
+            match clipboard.wait_for_image() {
+                Some(pixbuf) => {
+                    let bytes = pixbuf
+                        .save_to_bufferv("png", &[])
+                        .map_err(|e| format!("Failed to encode PNG: {}", e))?;
+                    Ok(format!("data:image/png;base64,{}", STANDARD.encode(&bytes)))
+                }
+                None => Err("No image in clipboard".to_string()),
+            }
+        })();
+        let _ = tx.send(result);
+    })
+    .map_err(|e| format!("Failed to access main thread: {}", e))?;
+
+    rx.recv()
+        .map_err(|e| format!("Failed to receive clipboard data: {}", e))?
 }
 
 // ============================================================================
@@ -1447,6 +1499,12 @@ fn get_cli_file_arg() -> Option<String> {
     None
 }
 
+/// Check if --from-clipboard flag was passed on the command line
+#[tauri::command]
+fn get_cli_from_clipboard() -> bool {
+    std::env::args().any(|arg| arg == "--from-clipboard")
+}
+
 /// Clamp window size to 90% of current monitor dimensions.
 /// Called from JS after page load, when window-state plugin has already restored saved size.
 #[tauri::command]
@@ -1492,9 +1550,8 @@ fn zip_finalize(state: State<ZipState>, zip_id: String) -> Result<(), String> {
 // main() sets up the Tauri application:
 // 1. Initializes the SQLite database
 // 2. Registers plugins (dialogs, clipboard, window state)
-// 3. Sets up the system tray with menu
-// 4. Registers all command handlers
-// 5. Starts the application event loop
+// 3. Registers all command handlers
+// 4. Starts the application event loop
 //
 // ============================================================================
 
@@ -1543,60 +1600,7 @@ fn main() {
                 let _ = window.set_icon(window_icon);
             }
 
-            // Create tray menu
-            let show_item = MenuItem::with_id(app, "show", "Show SSCE", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-
-            // Load tray icon
-            let icon = Image::from_path("icons/tray-icon.png")
-                .unwrap_or_else(|_| Image::from_bytes(include_bytes!("../icons/tray-icon.png")).expect("Failed to load embedded tray icon"));
-
-            // Build the system tray
-            let _tray = TrayIconBuilder::new()
-                .icon(icon)
-                .menu(&menu)
-                .tooltip("SSCE Desktop")
-                .on_menu_event(|app, event| {
-                    match event.id.as_ref() {
-                        "show" => {
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                        }
-                        "quit" => {
-                            app.exit(0);
-                        }
-                        _ => {}
-                    }
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
-                    }
-                })
-                .build(app)?;
-
             Ok(())
-        })
-        .on_window_event(|window, event| {
-            // Intercept close event and minimize to tray instead
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // Save window state before hiding
-                let _ = window.app_handle().save_window_state(StateFlags::all());
-                let _ = window.hide();
-                api.prevent_close();
-            }
         })
         .invoke_handler(tauri::generate_handler![
             browse_directory,
@@ -1633,7 +1637,9 @@ fn main() {
             zip_finalize,
             clamp_window_size,
             get_cli_file_arg,
+            get_cli_from_clipboard,
             get_system_info,
+            read_clipboard_image_gtk,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

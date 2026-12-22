@@ -693,39 +693,35 @@ export async function readImageFromClipboard() {
     return null;
   }
 
+  // Try 1: Tauri clipboard plugin (uses arboard - works on X11 and some Wayland compositors)
   try {
     const clipboard = getClipboard();
-    if (!clipboard) throw new Error("Clipboard API not available");
-
-    // readImage returns a Tauri Image object
-    const image = await clipboard.readImage();
-
-    if (!image) {
-      return null;
+    if (clipboard) {
+      const image = await clipboard.readImage();
+      if (image) {
+        const rgba = await image.rgba();
+        const { width, height } = await image.size();
+        if (rgba && rgba.length > 0 && width && height) {
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          const imageData = new ImageData(new Uint8ClampedArray(rgba), width, height);
+          ctx.putImageData(imageData, 0, 0);
+          return canvas.toDataURL("image/png");
+        }
+      }
     }
-
-    // Get RGBA data and dimensions from the Image object
-    // Note: size() returns { width, height }, not separate methods
-    const rgba = await image.rgba();
-    const { width, height } = await image.size();
-
-    if (!rgba || rgba.length === 0 || !width || !height) {
-      return null;
-    }
-
-    // Convert RGBA data to canvas, then to data URL
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-
-    const imageData = new ImageData(new Uint8ClampedArray(rgba), width, height);
-    ctx.putImageData(imageData, 0, 0);
-
-    return canvas.toDataURL("image/png");
   } catch (error) {
-    // No image in clipboard is not an error, just return null
-    console.log("readImageFromClipboard: No image in clipboard or error:", error.message);
+    console.log("readImageFromClipboard: Tauri plugin failed:", error.message);
+  }
+
+  // Try 2: Native GTK clipboard (uses standard Wayland protocol - works on GNOME/Flatpak)
+  try {
+    const invoke = window.__TAURI__.core.invoke;
+    return await invoke("read_clipboard_image_gtk");
+  } catch (error) {
+    console.log("readImageFromClipboard: GTK clipboard failed:", error.message);
     return null;
   }
 }

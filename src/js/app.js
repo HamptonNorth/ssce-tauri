@@ -216,6 +216,7 @@ async function init() {
     handleRedo,
     handleCopyToClipboard,
     handlePasteFromClipboard: () => handlePasteFromClipboard((file) => loadImageFile(file, updateStatusBar), showPastePositionDialog),
+    showPastePositionDialog,
     setActiveTool,
     loadImageFile: (file) => loadImageFile(file, updateStatusBar),
     handleSnapshot: () => handleSnapshot(false),
@@ -317,9 +318,16 @@ async function init() {
         console.log("SSCE: CLI file argument:", filePath);
         const { loadFileFromPath } = await import("./file-operations.js");
         await loadFileFromPath(filePath, updateStatusBar);
+      } else {
+        // Check for --from-clipboard flag (screenshot-to-annotate workflow)
+        const fromClipboard = await window.__TAURI__.core.invoke("get_cli_from_clipboard");
+        if (fromClipboard) {
+          console.log("SSCE: Loading image from clipboard (--from-clipboard)");
+          handlePasteFromClipboard((file) => loadImageFile(file, updateStatusBar), showPastePositionDialog);
+        }
       }
     } catch (err) {
-      console.error("SSCE: Failed to check CLI file arg:", err);
+      console.error("SSCE: Failed to check CLI args:", err);
     }
 
     // Listen for file open events from single-instance plugin

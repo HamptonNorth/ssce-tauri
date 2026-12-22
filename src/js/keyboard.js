@@ -4,6 +4,8 @@
  */
 
 import { state, modules } from "./state.js";
+import { showToast } from "./utils/toast.js";
+import * as tauriBridge from "./tauri-bridge.js";
 
 // ============================================================================
 // Keyboard Shortcuts
@@ -14,7 +16,7 @@ import { state, modules } from "./state.js";
  * @param {Object} handlers - Object containing all handler functions
  */
 export function initKeyboardShortcuts(handlers) {
-  const { newCanvas, openFile, handleSave, handleSaveAs, handlePrint, handleExportPng, handleBulkExport, handleUndo, handleRedo, handleCopyToClipboard, handlePasteFromClipboard, setActiveTool, loadImageFile, handleSnapshot } = handlers;
+  const { newCanvas, openFile, handleSave, handleSaveAs, handlePrint, handleExportPng, handleBulkExport, handleUndo, handleRedo, handleCopyToClipboard, handlePasteFromClipboard, showPastePositionDialog, setActiveTool, loadImageFile, handleSnapshot } = handlers;
 
   document.addEventListener("keydown", (e) => {
     // Check for modifier keys
@@ -77,11 +79,8 @@ export function initKeyboardShortcuts(handlers) {
       handleCopyToClipboard();
     }
 
-    // Paste from clipboard (only when not in text input - let native paste work there)
-    if (ctrl && !shift && e.key === "v" && !e.target.matches("input, textarea")) {
-      e.preventDefault();
-      handlePasteFromClipboard();
-    }
+    // Paste from clipboard: do NOT preventDefault - let the native paste event fire
+    // so that the paste handler can read e.clipboardData synchronously
 
     // Arrow keys for moving selected objects (only when not typing in text input)
     if (!e.target.matches("input, textarea")) {
@@ -114,15 +113,17 @@ export function initKeyboardShortcuts(handlers) {
         modules.selectTool.moveSelectedLayer(dx, dy);
       }
 
-      // Tool shortcuts
-      if (e.key === "v" || e.key === "V") setActiveTool("select");
-      if (e.key === "a" || e.key === "A") setActiveTool("arrow");
-      if (e.key === "l" || e.key === "L") setActiveTool("line");
-      if (e.key === "t" || e.key === "T") setActiveTool("text");
-      if (e.key === "c" || e.key === "C") setActiveTool("combine");
-      if (e.key === "r" || e.key === "R") setActiveTool("crop");
-      if (e.key === "u" || e.key === "U") setActiveTool("cut");
-      if (e.key === "f" || e.key === "F") setActiveTool("fill");
+      // Tool shortcuts (only when no modifier keys held)
+      if (!ctrl && !e.altKey) {
+        if (e.key === "v" || e.key === "V") setActiveTool("select");
+        if (e.key === "a" || e.key === "A") setActiveTool("arrow");
+        if (e.key === "l" || e.key === "L") setActiveTool("line");
+        if (e.key === "t" || e.key === "T") setActiveTool("text");
+        if (e.key === "c" || e.key === "C") setActiveTool("combine");
+        if (e.key === "r" || e.key === "R") setActiveTool("crop");
+        if (e.key === "u" || e.key === "U") setActiveTool("cut");
+        if (e.key === "f" || e.key === "F") setActiveTool("fill");
+      }
     }
 
     // Escape to deselect tool (only if no dialog is open)
@@ -134,34 +135,77 @@ export function initKeyboardShortcuts(handlers) {
     }
   });
 
-  // Handle paste for combining images (legacy support, not triggered by Ctrl+V due to preventDefault in keyboard handler)
-  document.addEventListener("paste", (e) => handlePaste(e, setActiveTool, loadImageFile));
+  // Handle paste event - tries Tauri clipboard first, falls back to e.clipboardData
+  document.addEventListener("paste", async (e) => {
+    // Skip if user is typing in a text input
+    if (e.target.matches("input, textarea")) return;
+
+    e.preventDefault();
+
+    // Read e.clipboardData synchronously BEFORE any async calls (it expires after the event)
+    let pasteFile = null;
+    const items = e.clipboardData?.items;
+    if (items) {
+      for (const item of items) {
+        if (item.type.startsWith("image/")) {
+          pasteFile = item.getAsFile();
+          break;
+        }
+      }
+    }
+
+    // Try Tauri native clipboard first (works when X11 access is available)
+    if (tauriBridge.isTauri()) {
+      try {
+        const imageDataUrl = await tauriBridge.readImageFromClipboard();
+        if (imageDataUrl) {
+          handlePastedImage(imageDataUrl, loadImageFile, showPastePositionDialog);
+          return;
+        }
+      } catch {
+        // Tauri clipboard failed, fall through to paste event data
+      }
+    }
+
+    // Fall back to paste event clipboard data
+    if (pasteFile) {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        handlePastedImage(ev.target.result, loadImageFile, showPastePositionDialog);
+      };
+      reader.readAsDataURL(pasteFile);
+      return;
+    }
+
+    showToast("No image found in clipboard", "error");
+  });
 }
 
 /**
- * Handle paste event for combining images (legacy - not from keyboard shortcut)
- * @param {ClipboardEvent} e - Paste event
- * @param {Function} setActiveTool - Callback to set active tool
+ * Handle a pasted image data URL - load as primary or show position dialog
+ * @param {string} dataUrl - Image data URL
  * @param {Function} loadImageFile - Callback to load image file
+ * @param {Function} showPastePositionDialog - Callback to show position dialog
  */
-function handlePaste(e, setActiveTool, loadImageFile) {
-  const items = e.clipboardData?.items;
-  if (!items) return;
-
-  for (const item of items) {
-    if (item.type.startsWith("image/")) {
-      e.preventDefault();
-      const file = item.getAsFile();
-
-      if (modules.layerManager.hasLayers()) {
-        // If we already have an image, go to combine mode
-        setActiveTool("combine");
-        modules.combineTool.loadSecondImage(file);
-      } else {
-        // Otherwise just load as primary image
-        loadImageFile(file);
-      }
-      break;
+function handlePastedImage(dataUrl, loadImageFile, showPastePositionDialog) {
+  const img = new Image();
+  img.onload = () => {
+    if (!modules.layerManager.hasLayers()) {
+      // No image loaded - convert to file and load as primary image
+      fetch(dataUrl)
+        .then((res) => res.blob())
+        .then((blob) => {
+          const file = new File([blob], "pasted-image.png", { type: "image/png" });
+          loadImageFile(file);
+        });
+    } else {
+      // Already have an image - show paste position dialog
+      state.pendingPasteImage = img;
+      showPastePositionDialog();
     }
-  }
+  };
+  img.onerror = () => {
+    showToast("Failed to load pasted image", "error");
+  };
+  img.src = dataUrl;
 }
