@@ -323,13 +323,14 @@ export async function exportPrintDebugHtml(canvasManager, options = {}) {
 
       // Get temp directory and save file
       const homeDir = await invoke("get_home_dir");
-      const filePath = `${homeDir}/.ssce-temp/print-preview.html`;
+      const directory = `${homeDir}/.ssce-temp`;
+      const filePath = `${directory}/print-preview.html`;
 
       // Ensure temp directory exists and write file
       await invoke("save_autosave", {
         data: html,
         filename: "print-preview.html",
-        directory: ".ssce-temp",
+        directory,
       });
 
       // Open in default browser using Rust command

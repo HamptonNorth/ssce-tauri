@@ -1,35 +1,58 @@
 #!/bin/bash
-# Build and install SSCE Desktop
-# Builds the latest version and installs the .deb package
+set -e
 
-set -e  # Exit on any error
-
+APP_ID="com.rcollins.ssce-desktop"
+MANIFEST="$APP_ID.json"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR/src-tauri"
 
-# Capture build time BEFORE building - this gets bundled into the app
-BUILD_TIME=$(date "+%Y-%m-%d %H:%M:%S")
-echo "$BUILD_TIME" > "$SCRIPT_DIR/src/config/build-time.txt"
+# --- PHASE 1: TOOLBOX (COMPILATION) ---
+if [ -f "/run/.containerenv" ]; then
+    echo "=========================================="
+    echo "📦 [Phase 1] Compiling in Toolbox"
+    echo "=========================================="
 
-echo "=========================================="
-echo "Building SSCE Desktop"
-echo "Build timestamp: $BUILD_TIME"
-echo "=========================================="
+    # Setup Environment
+    [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+    export PATH="$HOME/.bun/bin:$PATH"
 
-cargo tauri build --bundles deb
+    # Update Build Time
+    BUILD_TIME=$(date "+%Y-%m-%d %H:%M:%S")
+    echo "$BUILD_TIME" > "$SCRIPT_DIR/src/config/build-time.txt"
 
-# Find the latest .deb file
-DEB_FILE=$(ls -t "$SCRIPT_DIR/src-tauri/target/release/bundle/deb/"*.deb 2>/dev/null | head -1)
+    # Run Rust/Bun Build
+    cd "$SCRIPT_DIR"
+    bun install
+    bun tauri build --no-bundle
 
-if [ -z "$DEB_FILE" ]; then
-    echo "Error: No .deb file found after build"
-    exit 1
+    echo "✅ Compilation successful."
+    echo "🚀 Handing off to Host for Flatpak Bundling..."
+
+    # Trigger Phase 2 on the Host
+    flatpak-spawn --host "$SCRIPT_DIR/build-and-install.sh" --host-phase
+    exit 0
 fi
 
-echo "Installing: $DEB_FILE"
-sudo dpkg -i "$DEB_FILE"
+# --- PHASE 2: HOST (PACKAGING & RUNNING) ---
+if [ "$1" == "--host-phase" ]; then
+    echo "=========================================="
+    echo "🖥️  [Phase 2] Packaging on Host"
+    echo "=========================================="
 
-echo "=========================================="
-echo "Done! SSCE Desktop has been updated."
-echo "Build timestamp: $BUILD_TIME"
-echo "=========================================="
+    cd "$SCRIPT_DIR"
+
+    # Ensure Host has builder installed
+    if ! command -v flatpak-builder &> /dev/null; then
+        echo "❌ flatpak-builder not found on Host. Please run: sudo rpm-ostree install flatpak-builder && reboot"
+        exit 1
+    fi
+
+    # Build the Flatpak
+    flatpak-builder --user --install --force-clean build-dir "$MANIFEST"
+
+    echo "🎉 Build Complete! Launching..."
+    flatpak run "$APP_ID" &
+    exit 0
+fi
+
+echo "❌ Please start this script from INSIDE your toolbox."
+exit 1

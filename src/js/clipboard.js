@@ -31,12 +31,12 @@ export async function handlePasteFromClipboard(loadImageFile, showPastePositionD
         return;
       }
 
-      // No image in native clipboard
+      // Both Tauri plugin and GTK clipboard returned nothing
       showToast("No image found in clipboard", "error");
       return;
     }
 
-    // Fallback to browser Clipboard API
+    // Non-Tauri fallback: browser Clipboard API
     const clipboardItems = await navigator.clipboard.read();
 
     for (const item of clipboardItems) {
@@ -46,10 +46,8 @@ export async function handlePasteFromClipboard(loadImageFile, showPastePositionD
           const file = new File([blob], "pasted-image.png", { type });
 
           if (!modules.layerManager.hasLayers()) {
-            // No image loaded - treat clipboard as the loaded image
             loadImageFile(file);
           } else {
-            // Already have an image - prompt for position
             const reader = new FileReader();
             reader.onload = (e) => {
               const img = new Image();
