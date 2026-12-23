@@ -1,5 +1,7 @@
 # SSCE Desktop - Simple Screen Capture Editor
 
+> **This project has been replaced by [SSCE2](https://github.com/HamptonNorth/ssce2) and is no longer maintained.** SSCE2 opens the same `.ssce` files. It currently supports Linux only, so on Windows and macOS keep using the last release here.
+
 A lightweight screen capture editor built as a native desktop application using Tauri. This is the desktop version of SSCE, providing the same powerful annotation tools with native file dialogs and no server required.
 
 ## What's Different from Web SSCE?
